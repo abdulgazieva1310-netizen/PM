@@ -16,7 +16,7 @@ A student feedback and administrator review app built with HTML, Bootstrap, vani
    npm start
    ```
 5. On startup, the app creates or updates all tables from `schema.sql`, seeds the default topics, and creates the first administrator if none exists.
-6. Open http://localhost:3000 to submit feedback. When the PostgreSQL `admins` table is empty, the seeded login is `admin` / `admin123`; sign in at http://localhost:3000/login.html.
+6. Open http://localhost:3100 to submit feedback. When the PostgreSQL `admins` table is empty, the seeded login is `admin` / `admin123`; sign in at http://localhost:3100/login.html.
 
 Set `DATABASE_URL` in Render's environment to the database's internal URL when the web service and database share a region. For local connections to Render use its external URL with `sslmode=require`. Set `NODE_ENV=production`, `SESSION_SECRET`, and `GEMINI_API_KEY` in the service environment. Render runs `npm start`; no local database files or disk mount are needed. See [Render's Postgres connection guide](https://render.com/docs/postgresql-creating-connecting) for current connection details.
 
@@ -47,7 +47,7 @@ Feedback and sessions are stored in PostgreSQL and survive application restarts.
 ## Configuration
 
 - `DATABASE_URL`: required PostgreSQL connection string. Render supplies this when the database is linked to the web service.
-- `PORT`: defaults to `3000`; Render supplies its own port.
+- `PORT`: defaults to `3100`; Render supplies its own port.
 - `SESSION_SECRET`: optional for local development; required in production.
 - `NODE_ENV=production`: enables Secure session cookies, so serve the app over HTTPS.
 - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`: SMTP server settings for administrator alert email. `SMTP_PORT` defaults to `587`; set `SMTP_SECURE=true` for implicit TLS, otherwise Nodemailer uses STARTTLS when available.
@@ -65,7 +65,7 @@ Feedback and sessions are stored in PostgreSQL and survive application restarts.
    ```
    Create/manage your key in your Google Gemini API account. API access with available quota is required; free-tier limits depend on your project and model. Never share the key, place it in `public/`, or commit `.env`. The server never returns the key to the browser.
 5. Run `npm start`. `dotenv` loads `.env` for local development. Restart the process after changing the key.
-6. Submit feedback at http://localhost:3000, then log in at http://localhost:3000/login.html using your existing administrator account. Click **Refresh feedback** to see new results.
+6. Submit feedback at http://localhost:3100, then log in at http://localhost:3100/login.html using your existing administrator account. Click **Refresh feedback** to see new results.
 7. Run `npm test` with a dedicated PostgreSQL test database configured in `TEST_DATABASE_URL`. Use a separate database from development or production.
 
 ### Migration and behavior
@@ -139,8 +139,8 @@ Run `npm run check:ai` on the computer running the server. A connection failure 
 2. Run `npm install` if dependencies are not already installed.
 3. Keep your existing `GEMINI_API_KEY` in `.env`; the model remains hardcoded to `gemini-3.5-flash-lite`.
 4. Run `npm start`. Startup creates the PostgreSQL `topics` table, seeds the original five topics once, imports any topic names already in PostgreSQL feedback, and adds nullable `feedback.ai_detected_topic` if needed.
-5. Open http://localhost:3000/login.html and sign in. Use **Manage topics** to add or delete topics. Names must be unique (case insensitive), nonblank, and at most 80 characters. At least one topic must remain available.
-6. Open or refocus http://localhost:3000. The form fetches current topics from the server; newly added topics are immediately available to the API and appear on the next form load or window focus. A stale deleted selection is rejected by the server.
+5. Open http://localhost:3100/login.html and sign in. Use **Manage topics** to add or delete topics. Names must be unique (case insensitive), nonblank, and at most 80 characters. At least one topic must remain available.
+6. Open or refocus http://localhost:3100. The form fetches current topics from the server; newly added topics are immediately available to the API and appear on the next form load or window focus. A stale deleted selection is rejected by the server.
 7. Submit feedback. Gemini receives the current topic list and must return exactly one allowed `ai_detected_topic`, alongside sentiment, language and intensity. Student choices are preserved. The dashboard flags disagreement rather than silently replacing the student's topic. Older records have no AI-detected topic until analyzed; there is no automatic historical backfill.
 8. Select **Filter by student topic** to filter the table. Sentiment summary cards and **Most discussed topics** cover all submissions and stay independent of the selected table filter. The ranked meter chart counts student-selected topics, including historical deleted topics. Volume indicates discussion frequency, not necessarily dissatisfaction.
 
@@ -167,3 +167,17 @@ node --test test/analysis.test.js test/topics.test.js
 ```
 
 Run all integration tests with `npm test`. HTTP checks require permission to listen on local ports; the restricted build environment blocks that. Offline checks cover dynamic Gemini enums, invalid AI topics, topic validation, duplicate names, deletion, preservation of feedback, exact filtering, statistics and restart persistence. Live AI verification still requires network access and a working Gemini key.
+
+## Story 21: real-time management dashboard
+
+Socket.IO broadcasts `feedback:created` after a submission is persisted. Authenticated dashboard sessions receive the event and refresh the summary counts, feedback table, selected trend chart, and Gemini AI Overview. The overview summarizes up to the 100 most recent analyzed submissions; it uses the existing `GEMINI_API_KEY` and model configuration. If Gemini is unavailable, the dashboard shows a safe configuration or connection error while the rest of the dashboard remains available. Select a summary card to filter the table by sentiment; select **Total submissions** to clear the sentiment filter. Topic filtering can be combined with sentiment filtering.
+
+### Install and try live updates
+
+1. From the project directory, run `npm install` (or `npm install socket.io socket.io-client` if installing only these new packages).
+2. Ensure PostgreSQL and `GEMINI_API_KEY` are configured in `.env`, then start the app with `npm start`.
+3. Sign in at http://localhost:3100/login.html and open the admin dashboard in one browser tab. The status beside **AI Overview** should show **Live**.
+4. Open the student feedback form in another tab or browser, submit feedback, and wait for analysis to finish. The dashboard should refresh its KPI counts, table, trend chart, and AI Overview without a page reload. The dashboard needs an authenticated session; Socket.IO rejects unauthenticated connections.
+5. Click **Negative**, **Positive**, or **Neutral** to filter the feedback table. Click **Total submissions** to show all sentiments again; the existing topic selector continues to narrow the rows.
+
+Socket.IO reconnects automatically after a brief connection loss. Gemini summary generation runs on dashboard load and after new feedback, so it requires a working Gemini key and may take a moment after the table and counts update.

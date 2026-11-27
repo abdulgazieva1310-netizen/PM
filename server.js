@@ -1,6 +1,10 @@
 require('dotenv').config();
 const express = require('express');
+const { createServer } = require('node:http');
+const { Server } = require('socket.io');
 const session = require('express-session');
+const cookie = require('cookie');
+const signature = require('cookie-signature');
 const bcrypt = require('bcryptjs');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
@@ -9,7 +13,7 @@ const path = require('node:path');
 const PDFDocument = require('pdfkit');
 const ExcelJS = require('exceljs');
 const { openDatabase } = require('./database');
-const { createAnalyzer, createKeyIssueAnalyzer, saveFeedback, validateAnalysis, describeAnalysisError } = require('./analysis');
+const { createAnalyzer, createKeyIssueAnalyzer, createOverviewAnalyzer, saveFeedback, validateAnalysis, describeAnalysisError } = require('./analysis');
 const { listTopics, addTopic, deleteTopic, listFeedback, topicStatistics, weeklyReport } = require('./topics');
 const { sendAlertEmail } = require('./alert-email');
 class PostgresSessionStore extends session.Store {
@@ -28,7 +32,7 @@ class PostgresSessionStore extends session.Store {
   }
   touch(sid, value, cb) { this.set(sid, value, cb); }
 }
-async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedDb, analyze = createAnalyzer(), analyzeKeyIssues = createKeyIssueAnalyzer() } = {}) {
+async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedDb, analyze = createAnalyzer(), analyzeKeyIssues = createKeyIssueAnalyzer(), analyzeOverview = createOverviewAnalyzer() } = {}) {
   const production = process.env.NODE_ENV === 'production';
   if (production && !process.env.SESSION_SECRET) throw new Error('SESSION_SECRET is required in production');
   const db = suppliedDb || await openDatabase(databaseUrl);
@@ -48,7 +52,20 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   app.disable('x-powered-by');
   app.use(helmet({ contentSecurityPolicy: { directives: { scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'] } } }));
   app.use(express.json({ limit: '32kb' }));
-  app.use(session({ store, secret, name: 'feedback.sid', resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'strict', secure: production, maxAge: 8 * 60 * 60 * 1000 } }));
+  const sessionMiddleware = session({ store, secret, name: 'feedback.sid', resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'strict', secure: production, maxAge: 8 * 60 * 60 * 1000 } });
+  app.use(sessionMiddleware);
+  const httpServer = createServer(app);
+  const io = new Server(httpServer);
+  io.use((socket, next) => {
+    const signedId = cookie.parseCookie(socket.request.headers.cookie || '')['feedback.sid'];
+    const sid = signedId?.startsWith('s:') ? signature.unsign(signedId.slice(2), secret) : false;
+    if (!sid) return next(new Error('Unauthorized'));
+    store.get(sid, (error, data) => {
+      if (error) return next(error);
+      if (!data?.adminId) return next(new Error('Unauthorized'));
+      next();
+    });
+  });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (['POST', 'DELETE'].includes(req.method) && req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not allowed.' });
@@ -212,6 +229,17 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
       res.json({ period: { start: start.toISOString(), end: end.toISOString() }, feedbackCount: feedbacks.length, issues });
     } catch (error) { next(error); }
   });
+  app.get('/api/admin/ai-overview', requireAdmin, async (req, res, next) => {
+    try {
+      const result = await db.query("SELECT sentiment, topic, COALESCE(summary, text) AS summary FROM feedback WHERE sentiment IN ('Positive', 'Negative', 'Neutral') ORDER BY submitted_at DESC LIMIT 100");
+      const feedback = result.rows.map(item => ({ sentiment: item.sentiment, topic: item.topic, summary: item.summary.slice(0, 300) }));
+      if (!feedback.length) return res.json({ summary: 'No analyzed feedback is available yet.', feedbackCount: 0 });
+      let summary;
+      try { summary = await analyzeOverview(feedback); }
+      catch (error) { return res.status(503).json({ error: describeAnalysisError(error) }); }
+      res.json({ summary, feedbackCount: feedback.length });
+    } catch (error) { next(error); }
+  });
   app.get('/api/admin/weekly-report', requireAdmin, async (req, res) => res.json(await weeklyReport(db)));
   app.get('/api/admin/weekly-report/pdf', requireAdmin, async (req, res, next) => {
     try {
@@ -283,7 +311,8 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   app.post('/api/feedback', rateLimit({ windowMs: 60000, limit: 20, legacyHeaders: false, message: { error: 'Too many submissions. Please try again in a minute.' } }), async (req, res) => {
     const { topic, text } = req.body || {};
     if (!(await listTopics(db)).some(item => item.name === topic) || typeof text !== 'string' || !text.trim() || text.trim().length > 5000) return res.status(400).json({ error: 'Choose a valid topic and enter feedback between 1 and 5,000 characters.' });
-    const result = await saveFeedback(db, { topic, text }, analyze);
+    const result = await saveFeedback(db, { topic, text }, analyze, feedback => io.emit('feedback:created', feedback));
+    io.emit('feedback:updated', { id: result.id, analyzed: result.analyzed });
     res.status(201).json({ ...result, message: result.analyzed
       ? 'Your feedback has been submitted successfully!'
       : 'Your feedback has been submitted successfully! AI analysis is currently unavailable; your feedback has been saved.' });
@@ -337,6 +366,7 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
     res.sendFile(path.join(__dirname, 'private/dashboard.html'));
   });
   app.use('/vendor/bootstrap', express.static(path.join(__dirname, 'node_modules/bootstrap/dist/css')));
+  app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
   app.use(express.static(path.join(__dirname, 'public')));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint not found.' }));
   app.use((err, req, res, next) => {
@@ -345,11 +375,11 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
     console.error(err.message);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
   });
-  return { app, close() { return ownsDb ? db.end() : Promise.resolve(); } };
+  return { app, httpServer, io, close() { return new Promise(resolve => io.close(async () => { if (ownsDb) await db.end(); resolve(); })); } };
 }
 if (require.main === module) {
-  createApp().then(({ app, close }) => {
-    const server = app.listen(process.env.PORT || 3000, () => console.log(`Student feedback app: http://localhost:${process.env.PORT || 3000}`));
+  createApp().then(({ httpServer, close }) => {
+    const server = httpServer.listen(process.env.PORT || 3100, () => console.log(`Student feedback app: http://localhost:${process.env.PORT || 3100}`));
     server.on('error', error => { console.error(`Cannot start server: ${error.message}`); close(); process.exitCode = 1; });
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => close().finally(() => process.exit(0))));
   }).catch(error => { console.error(`Cannot start server: ${error.message}`); process.exitCode = 1; });

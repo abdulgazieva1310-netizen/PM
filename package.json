@@ -17,6 +17,8 @@
     "@google/generative-ai": "^0.24.1",
     "bcryptjs": "^3.0.2",
     "bootstrap": "^5.3.8",
+    "cookie": "^2.0.2",
+    "cookie-signature": "^1.2.2",
     "dotenv": "^18.0.9",
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
@@ -25,7 +27,9 @@
     "helmet": "^8.1.0",
     "nodemailer": "^7.0.13",
     "pdfkit": "^0.20.2",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "supertest": "^7.1.4"
