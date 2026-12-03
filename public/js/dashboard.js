@@ -1,6 +1,10 @@
 const message = document.querySelector('#message');
 const refresh = document.querySelector('#refresh');
 const topicFilter = document.querySelector('#topic-filter');
+const feedbackStartDate = document.querySelector('#feedback-start-date');
+const feedbackEndDate = document.querySelector('#feedback-end-date');
+const applyDateFilter = document.querySelector('#apply-date-filter');
+const clearDateRange = document.querySelector('#clear-date-range');
 const topicMessage = document.querySelector('#topic-message');
 const keyIssuesList = document.querySelector('#key-issues-list');
 const keyIssuesPeriod = document.querySelector('#key-issues-period');
@@ -13,6 +17,9 @@ const weeklyReportSentiment = document.querySelector('#weekly-report-sentiment')
 const weeklyReportTopics = document.querySelector('#weekly-report-topics');
 const weeklyReportDownloads = [...document.querySelectorAll('#weekly-report-pdf, #weekly-report-excel, #weekly-report-csv')];
 const trendTimeframe = document.querySelector('#trend-timeframe');
+const trendChartType = document.querySelector('#trend-chart-type');
+const liveActivityCount = document.querySelector('#live-activity-count');
+const liveActivityLast = document.querySelector('#live-activity-last');
 const trendStatus = document.querySelector('#trend-status');
 const clearDateFilter = document.querySelector('#clear-date-filter');
 const adminAlertBanner = document.querySelector('#admin-alert-banner');
@@ -26,8 +33,13 @@ const trendsCache = new Map();
 let currentWeeklyReport = null;
 let sentimentFilter = '';
 let selectedTrendDate = '';
+let appliedStartDate = '';
+let appliedEndDate = '';
 let trendDates = [];
 let overviewTimer = null;
+const fixedDatePickerOptions = { locale: 'en', dateFormat: 'm/d/Y', ariaDateFormat: 'F j, Y', disableMobile: true, allowInput: false };
+const startDatePicker = flatpickr(feedbackStartDate, fixedDatePickerOptions);
+const endDatePicker = flatpickr(feedbackEndDate, fixedDatePickerOptions);
 function setTrendDate(date) {
   selectedTrendDate = date;
   sentimentFilter = '';
@@ -87,26 +99,28 @@ async function loadTopicsAndStatistics() {
 }
 
 async function loadFeedback() {
-  refresh.disabled = true; topicFilter.disabled = true; message.hidden = false; message.className = 'm-3 text-secondary'; message.textContent = 'Loading feedback…';
+  refresh.disabled = true; topicFilter.disabled = true; applyDateFilter.disabled = true; message.hidden = false; message.className = 'm-3 text-secondary'; message.textContent = 'Loading feedback…';
   try {
     await loadTopicsAndStatistics();
-    const [allData, data] = await Promise.all([
-      api('/api/feedback'),
-      api(`/api/feedback${topicFilter.value ? `?topic=${encodeURIComponent(topicFilter.value)}` : ''}`)
-    ]);
+    const params = new URLSearchParams();
+    if (topicFilter.value) params.set('topic', topicFilter.value);
+    if (appliedStartDate) params.set('startDate', appliedStartDate);
+    if (appliedEndDate) params.set('endDate', appliedEndDate);
+    const query = params.toString();
+    const data = await api(`/api/feedback${query ? `?${query}` : ''}`);
     let visibleData = data;
     if (selectedTrendDate) visibleData = visibleData.filter(item => {
       const submittedAt = new Date(item.submitted_at);
       return !Number.isNaN(submittedAt.getTime()) && submittedAt.toISOString().slice(0, 10) === selectedTrendDate;
     });
     if (sentimentFilter) visibleData = visibleData.filter(item => item.sentiment === sentimentFilter);
-    document.querySelector('#row-count').textContent = `${visibleData.length} matching submissions${selectedTrendDate ? ` · ${selectedTrendDate} UTC` : ''}`;
+    document.querySelector('#row-count').textContent = `${visibleData.length} matching submissions${appliedStartDate || appliedEndDate ? ` · ${appliedStartDate || '…'} to ${appliedEndDate || '…'} UTC` : ''}${selectedTrendDate ? ` · ${selectedTrendDate} UTC` : ''}`;
     const rows = document.querySelector('#feedback-rows'); rows.replaceChildren();
-    document.querySelector('#total').textContent = allData.length.toLocaleString();
+    document.querySelector('#total').textContent = data.length.toLocaleString();
     for (const sentiment of ['Positive', 'Negative', 'Neutral']) {
-      document.querySelector(`#${sentiment.toLowerCase()}`).textContent = allData.filter(item => item.sentiment === sentiment).length.toLocaleString();
+      document.querySelector(`#${sentiment.toLowerCase()}`).textContent = data.filter(item => item.sentiment === sentiment).length.toLocaleString();
     }
-    const unanalyzed = allData.filter(item => item.sentiment == null).length;
+    const unanalyzed = data.filter(item => item.sentiment == null).length;
     document.querySelector('#analysis-note').textContent = `${unanalyzed} submission(s) not analyzed. Existing or unavailable analyses are excluded from sentiment counts. AI estimates may be imperfect. Intensity: 1 (mild) to 10 (strong).`;
     for (const item of visibleData) {
       const row = document.createElement('tr');
@@ -157,10 +171,34 @@ async function loadFeedback() {
     }
     message.textContent = 'No feedback matches this filter.'; message.hidden = visibleData.length > 0;
   } catch(error) { message.className = 'm-3 alert alert-danger'; message.textContent = error.message || 'Could not load feedback. Please refresh.'; }
-  finally { refresh.disabled = false; topicFilter.disabled = false; }
+  finally { refresh.disabled = false; topicFilter.disabled = false; applyDateFilter.disabled = false; }
 }
 refresh.addEventListener('click', loadFeedback);
-topicFilter.addEventListener('change', loadFeedback);
+topicFilter.addEventListener('change', () => { loadFeedback(); loadTrends(); });
+applyDateFilter.addEventListener('click', () => {
+  const start = startDatePicker.selectedDates[0] ? startDatePicker.formatDate(startDatePicker.selectedDates[0], 'Y-m-d') : '';
+  const end = endDatePicker.selectedDates[0] ? endDatePicker.formatDate(endDatePicker.selectedDates[0], 'Y-m-d') : '';
+  if (start && end && start > end) {
+    message.hidden = false; message.className = 'm-3 alert alert-danger'; message.textContent = 'From Date must be on or before To Date.';
+    return;
+  }
+  appliedStartDate = start;
+  appliedEndDate = end;
+  selectedTrendDate = '';
+  clearDateFilter.hidden = true;
+  loadFeedback();
+  loadTrends();
+});
+clearDateRange.addEventListener('click', () => {
+  startDatePicker.clear();
+  endDatePicker.clear();
+  appliedStartDate = '';
+  appliedEndDate = '';
+  selectedTrendDate = '';
+  clearDateFilter.hidden = true;
+  loadFeedback();
+  loadTrends();
+});
 document.querySelectorAll('.stat-filter').forEach(card => card.addEventListener('click', () => {
   sentimentFilter = card.dataset.sentiment;
   document.querySelectorAll('.stat-filter').forEach(item => {
@@ -190,13 +228,18 @@ document.querySelector('#logout').addEventListener('click', async () => {
 loadFeedback();
 async function loadTrends() {
   const days = Number(trendTimeframe.value);
+  const cacheKey = `${days}|${appliedStartDate}|${appliedEndDate}|${topicFilter.value}`;
+  const params = new URLSearchParams({ days: String(days) });
+  if (appliedStartDate) params.set('startDate', appliedStartDate);
+  if (appliedEndDate) params.set('endDate', appliedEndDate);
+  if (topicFilter.value) params.set('topic', topicFilter.value);
   trendTimeframe.disabled = true;
-  trendStatus.textContent = trendsCache.has(days) ? 'Updating chart…' : 'Loading trends…';
+  trendStatus.textContent = trendsCache.has(cacheKey) ? 'Updating chart…' : 'Loading trends…';
   try {
-    let result = trendsCache.get(days);
+    let result = trendsCache.get(cacheKey);
     if (!result) {
-      result = await api(`/api/admin/trends?days=${days}`);
-      trendsCache.set(days, result);
+      result = await api(`/api/admin/trends?${params}`);
+      trendsCache.set(cacheKey, result);
     }
     if (!window.Chart) throw new Error('The chart library could not be loaded. Refresh the page to try again.');
     const dateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
@@ -207,19 +250,27 @@ async function loadTrends() {
       return dateLabel.format(new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))));
     });
     trendDates = result.data.map(item => String(item.date).slice(0, 10));
+    const type = trendChartType.value;
+    const sentiments = [
+      { label: 'Positive', key: 'positive', color: '#266b56' },
+      { label: 'Negative', key: 'negative', color: '#ae4848' },
+      { label: 'Neutral', key: 'neutral', color: '#697784' }
+    ];
+    const datasets = type === 'pie'
+      ? [{ label: 'Feedback distribution', data: sentiments.map(sentiment => result.data.reduce((sum, item) => sum + Number(item[sentiment.key] ?? 0), 0)), backgroundColor: sentiments.map(sentiment => sentiment.color), borderColor: '#fff', borderWidth: 2 }]
+      : sentiments.map(sentiment => ({ label: sentiment.label, data: result.data.map(item => Number(item[sentiment.key] ?? 0)), borderColor: sentiment.color, backgroundColor: type === 'bar' ? sentiment.color : sentiment.color, pointHitRadius: 10, tension: 0.3 }));
     const configuration = {
-      type: 'line',
-      data: { labels, datasets: [
-        { label: 'Positive', data: result.data.map(item => item.positive), borderColor: '#266b56', backgroundColor: '#266b56', pointHitRadius: 10, tension: 0.3 },
-        { label: 'Negative', data: result.data.map(item => item.negative), borderColor: '#ae4848', backgroundColor: '#ae4848', pointHitRadius: 10, tension: 0.3 },
-        { label: 'Neutral', data: result.data.map(item => Number(item.neutral ?? 0)), borderColor: '#697784', backgroundColor: '#697784', borderWidth: 2, borderDash: [5, 4], pointRadius: 3, pointHoverRadius: 6, pointHitRadius: 10, pointBackgroundColor: '#697784', tension: 0.3 }
-      ] },
-      options: { responsive: true, maintainAspectRatio: false, interaction: { intersect: false, mode: 'index' }, onClick: (event, _elements, chart) => {
-        const hit = chart.getElementsAtEventForMode(event, 'nearest', { intersect: true }, true);
-        setTrendDate(hit.length ? trendDates[hit[0].index] || '' : '');
-        document.querySelector('.table-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, scales: { x: { type: 'category', ticks: { autoSkip: true, maxTicksLimit: result.days === 7 ? 7 : result.days === 30 ? 15 : 12 } }, y: { beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { position: 'bottom' } } }
+      type,
+      data: { labels: type === 'pie' ? sentiments.map(sentiment => sentiment.label) : labels, datasets },
+      options: { responsive: true, maintainAspectRatio: false, interaction: { intersect: false, mode: type === 'pie' ? 'nearest' : 'index' },
+        ...(type !== 'pie' ? { onClick: (event, _elements, chart) => {
+          const hit = chart.getElementsAtEventForMode(event, 'nearest', { intersect: true }, true);
+          setTrendDate(hit.length ? trendDates[hit[0].index] || '' : '');
+          document.querySelector('.table-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, scales: { x: { type: 'category', stacked: false, ticks: { autoSkip: true, maxTicksLimit: result.days === 7 ? 7 : result.days === 30 ? 15 : 12 } }, y: { beginAtZero: true, ticks: { precision: 0 } } } } : {}),
+        plugins: { legend: { position: 'bottom' } } }
     };
+    if (trendsChart && trendsChart.config.type !== configuration.type) { trendsChart.destroy(); trendsChart = null; }
     if (trendsChart) { trendsChart.data = configuration.data; trendsChart.options = configuration.options; trendsChart.update(); }
     else trendsChart = new Chart(document.querySelector('#feedback-trends-chart'), configuration);
     trendStatus.textContent = `${result.period.start} – ${result.period.end} UTC · ${result.data.reduce((sum, item) => sum + item.total, 0).toLocaleString()} total submissions`;
@@ -236,22 +287,34 @@ async function loadAiOverview() {
 }
 function connectLiveUpdates() {
   if (!window.io) { document.querySelector('#live-status').textContent = 'Live updates unavailable'; return; }
-  const socket = window.io(window.location.origin, { path: '/socket.io', withCredentials: true });
+  const socketUrl = window.location.origin;
+  const socket = window.io(socketUrl, { path: '/socket.io', withCredentials: true });
   const status = document.querySelector('#live-status');
-  socket.on('connect', () => { status.textContent = '● Live'; status.classList.add('connected'); });
-  socket.on('disconnect', () => { status.textContent = '○ Reconnecting…'; status.classList.remove('connected'); });
-  socket.on('connect_error', error => { status.textContent = '○ Live updates unavailable'; if (error.message === 'Unauthorized') window.location.replace('/login.html'); });
+  socket.on('connect', () => { status.textContent = '● Live'; status.classList.add('connected'); console.info(`[Socket.IO] Connected to ${socketUrl}${socket.io.opts.path}`); });
+  socket.on('disconnect', reason => { status.textContent = '○ Reconnecting…'; status.classList.remove('connected'); console.warn(`[Socket.IO] Disconnected: ${reason}`); });
+  socket.on('connect_error', error => { status.textContent = '○ Live updates unavailable'; console.error(`[Socket.IO] Connection to ${socketUrl}${socket.io.opts.path} failed:`, error.message, error); if (error.message === 'Unauthorized') window.location.replace('/login.html'); });
   const refreshLiveDashboard = () => {
     loadFeedback();
-    trendsCache.delete(Number(trendTimeframe.value));
+    trendsCache.clear();
     loadTrends();
     clearTimeout(overviewTimer);
     overviewTimer = setTimeout(loadAiOverview, 1200);
   };
-  socket.on('feedback:created', refreshLiveDashboard);
   socket.on('feedback:updated', refreshLiveDashboard);
+  socket.on('new_feedback_received', payload => {
+    liveActivityCount.textContent = String(Number(liveActivityCount.textContent) + 1);
+    liveActivityCount.classList.remove('is-updating');
+    void liveActivityCount.offsetWidth;
+    liveActivityCount.classList.add('is-updating');
+    const timestamp = new Date(payload?.timestamp);
+    liveActivityLast.textContent = Number.isNaN(timestamp.getTime())
+      ? 'New feedback just received'
+      : `Last feedback: ${timestamp.toLocaleTimeString()}`;
+    refreshLiveDashboard();
+  });
 }
 trendTimeframe.addEventListener('change', loadTrends);
+trendChartType.addEventListener('change', loadTrends);
 clearDateFilter.addEventListener('click', () => setTrendDate(''));
 loadTrends();
 loadAiOverview();

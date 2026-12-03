@@ -32,6 +32,11 @@ class PostgresSessionStore extends session.Store {
   }
   touch(sid, value, cb) { this.set(sid, value, cb); }
 }
+function isValidDateParam(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedDb, analyze = createAnalyzer(), analyzeKeyIssues = createKeyIssueAnalyzer(), analyzeOverview = createOverviewAnalyzer() } = {}) {
   const production = process.env.NODE_ENV === 'production';
   if (production && !process.env.SESSION_SECRET) throw new Error('SESSION_SECRET is required in production');
@@ -50,7 +55,11 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(helmet({ contentSecurityPolicy: { directives: { scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'] } } }));
+  app.use(helmet({ contentSecurityPolicy: { directives: {
+    scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+    styleSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+    connectSrc: ["'self'", 'https://cdn.jsdelivr.net', 'ws:', 'wss:']
+  } } }));
   app.use(express.json({ limit: '32kb' }));
   const sessionMiddleware = session({ store, secret, name: 'feedback.sid', resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'strict', secure: production, maxAge: 8 * 60 * 60 * 1000 } });
   app.use(sessionMiddleware);
@@ -111,9 +120,13 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
     try {
       const days = req.query.days === undefined ? 7 : Number(req.query.days);
       if (![7, 30, 90].includes(days)) return res.status(400).json({ error: 'Choose a timeframe of 7, 30, or 90 days.' });
+      const { startDate, endDate } = req.query;
+      if ((startDate !== undefined && !isValidDateParam(startDate)) || (endDate !== undefined && !isValidDateParam(endDate))) return res.status(400).json({ error: 'Dates must use YYYY-MM-DD format.' });
+      if (startDate && endDate && startDate > endDate) return res.status(400).json({ error: 'From Date must be on or before To Date.' });
+      if (req.query.topic !== undefined && (typeof req.query.topic !== 'string' || req.query.topic.length > 80)) return res.status(400).json({ error: 'Invalid topic filter.' });
       const result = await db.query(`WITH bounds AS (
-          SELECT (NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1) AS start_date,
-            (NOW() AT TIME ZONE 'UTC')::date AS end_date
+          SELECT COALESCE($2::date, (NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1)) AS start_date,
+            COALESCE($3::date, (NOW() AT TIME ZONE 'UTC')::date) AS end_date
         ), dates AS (
           SELECT series.day::date AS date FROM bounds,
             generate_series(bounds.start_date::timestamp, bounds.end_date::timestamp, INTERVAL '1 day') AS series(day)
@@ -126,13 +139,14 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
           FROM feedback CROSS JOIN bounds
           WHERE feedback.submitted_at >= (bounds.start_date::timestamp AT TIME ZONE 'UTC')
             AND feedback.submitted_at < ((bounds.end_date + 1)::timestamp AT TIME ZONE 'UTC')
+            AND ($4::text IS NULL OR feedback.topic = $4)
           GROUP BY (feedback.submitted_at AT TIME ZONE 'UTC')::date
         )
         SELECT to_char(dates.date, 'YYYY-MM-DD') AS date, COALESCE(counts.total, 0)::int AS total,
           COALESCE(counts.positive, 0)::int AS positive,
           COALESCE(counts.negative, 0)::int AS negative,
           COALESCE(counts.neutral, 0)::int AS neutral
-        FROM dates LEFT JOIN counts USING (date) ORDER BY dates.date`, [days]);
+        FROM dates LEFT JOIN counts USING (date) ORDER BY dates.date`, [days, startDate || null, endDate || null, req.query.topic || null]);
       const data = result.rows.map(row => ({ date: row.date, total: row.total, positive: row.positive, negative: row.negative, neutral: row.neutral }));
       res.json({ days, period: { start: data[0]?.date, end: data.at(-1)?.date }, data });
     } catch (error) { next(error); }
@@ -311,7 +325,10 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   app.post('/api/feedback', rateLimit({ windowMs: 60000, limit: 20, legacyHeaders: false, message: { error: 'Too many submissions. Please try again in a minute.' } }), async (req, res) => {
     const { topic, text } = req.body || {};
     if (!(await listTopics(db)).some(item => item.name === topic) || typeof text !== 'string' || !text.trim() || text.trim().length > 5000) return res.status(400).json({ error: 'Choose a valid topic and enter feedback between 1 and 5,000 characters.' });
-    const result = await saveFeedback(db, { topic, text }, analyze, feedback => io.emit('feedback:created', feedback));
+    const result = await saveFeedback(db, { topic, text }, analyze, feedback => {
+      io.emit('feedback:created', feedback);
+      io.emit('new_feedback_received', { ...feedback, timestamp: new Date().toISOString() });
+    });
     io.emit('feedback:updated', { id: result.id, analyzed: result.analyzed });
     res.status(201).json({ ...result, message: result.analyzed
       ? 'Your feedback has been submitted successfully!'
@@ -334,7 +351,10 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   });
   app.get('/api/feedback', requireAdmin, async (req, res) => {
     if (req.query.topic !== undefined && (typeof req.query.topic !== 'string' || req.query.topic.length > 80)) return res.status(400).json({ error: 'Invalid topic filter.' });
-    res.json(await listFeedback(db, req.query.topic));
+    const { startDate, endDate } = req.query;
+    if ((startDate !== undefined && !isValidDateParam(startDate)) || (endDate !== undefined && !isValidDateParam(endDate))) return res.status(400).json({ error: 'Dates must use YYYY-MM-DD format.' });
+    if (startDate && endDate && startDate > endDate) return res.status(400).json({ error: 'From Date must be on or before To Date.' });
+    res.json(await listFeedback(db, { topic: req.query.topic, startDate, endDate }));
   });
   app.post('/api/admin/feedback/:id/reanalyze', requireAdmin, async (req, res, next) => {
     const id = Number(req.params.id);

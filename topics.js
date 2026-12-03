@@ -32,11 +32,16 @@ async function deleteTopic(db, id) {
     throw error;
   } finally { client.release(); }
 }
-async function listFeedback(db, topic) {
+async function listFeedback(db, filters = {}) {
+  const { topic, startDate, endDate } = typeof filters === 'string' ? { topic: filters } : filters;
   const fields = 'id, topic, text, summary, submitted_at, sentiment, language, intensity, analysis_error, ai_detected_topic';
-  const result = topic
-    ? await db.query(`SELECT ${fields} FROM feedback WHERE topic = $1 ORDER BY id DESC`, [topic])
-    : await db.query(`SELECT ${fields} FROM feedback ORDER BY id DESC`);
+  const conditions = [];
+  const params = [];
+  if (topic) { params.push(topic); conditions.push(`topic = $${params.length}`); }
+  if (startDate) { params.push(startDate); conditions.push(`submitted_at >= ($${params.length}::date::timestamp AT TIME ZONE 'UTC')`); }
+  if (endDate) { params.push(endDate); conditions.push(`submitted_at < (($${params.length}::date + 1)::timestamp AT TIME ZONE 'UTC')`); }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const result = await db.query(`SELECT ${fields} FROM feedback ${where} ORDER BY id DESC`, params);
   return result.rows;
 }
 async function topicStatistics(db) {
