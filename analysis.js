@@ -132,9 +132,9 @@ function createOverviewAnalyzer({ client } = {}) {
   };
 }
 // Persist first so an unavailable API can never discard student feedback.
-async function saveFeedback(db, { topic, text }, analyze, onSaved = () => {}) {
+async function saveFeedback(db, { topic, text, studentId = null }, analyze, onSaved = () => {}) {
   const submittedAt = new Date().toISOString();
-  const result = await db.query('INSERT INTO feedback (topic, text, submitted_at) VALUES ($1, $2, $3) RETURNING id', [topic, text.trim(), submittedAt]);
+  const result = await db.query('INSERT INTO feedback (topic, text, submitted_at, student_id) VALUES ($1, $2, $3, $4) RETURNING id', [topic, text.trim(), submittedAt, studentId]);
   const id = result.rows[0].id;
   onSaved({ id });
   const topics = (await listTopics(db)).map(item => item.name);

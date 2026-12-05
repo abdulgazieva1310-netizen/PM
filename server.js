@@ -77,12 +77,71 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (['POST', 'DELETE'].includes(req.method) && req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not allowed.' });
-    if (req.method === 'POST' && !req.is('application/json')) return res.status(415).json({ error: 'Send JSON data.' });
+    if (['POST', 'PUT', 'DELETE'].includes(req.method) && req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not allowed.' });
+    if (['POST', 'PUT'].includes(req.method) && !req.is('application/json')) return res.status(415).json({ error: 'Send JSON data.' });
     next();
   });
   const requireAdmin = (req, res, next) => req.session.adminId ? next() : res.status(401).json({ error: 'Please log in.' });
+  const requireStudent = (req, res, next) => req.session.studentId ? next() : res.status(401).json({ error: 'Please log in.' });
   app.get('/api/topics', async (req, res) => res.json(await listTopics(db)));
+  const studentDummyHash = bcrypt.hashSync(randomBytes(24).toString('hex'), 12);
+  app.post('/api/student/register', rateLimit({ windowMs: 15 * 60000, limit: 10, legacyHeaders: false }), async (req, res, next) => {
+    try {
+      const { name, email, password } = req.body || {};
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length < 8 || password.length > 256) return res.status(400).json({ error: 'Enter a name, valid email, and password of 8 to 256 characters.' });
+      const passwordHash = await bcrypt.hash(password, 12);
+      let student;
+      try { student = (await db.query('INSERT INTO students (name, email, password_hash) VALUES ($1, LOWER($2), $3) RETURNING id, name, email', [name.trim(), email.trim(), passwordHash])).rows[0]; }
+      catch (error) { if (error.code === '23505') return res.status(409).json({ error: 'An account with this email already exists.' }); throw error; }
+      req.session.regenerate(error => {
+        if (error) return next(error);
+        req.session.studentId = student.id;
+        req.session.save(error => error ? next(error) : res.status(201).json({ student }));
+      });
+    } catch (error) { next(error); }
+  });
+  app.post('/api/student/login', rateLimit({ windowMs: 15 * 60000, limit: 10, legacyHeaders: false, message: { error: 'Too many login attempts. Try again in 15 minutes.' } }), async (req, res, next) => {
+    try {
+      const { email, password } = req.body || {};
+      if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 256) return res.status(400).json({ error: 'Enter a valid email and password.' });
+      const student = (await db.query('SELECT id, name, email, password_hash FROM students WHERE email = LOWER($1)', [email.trim()])).rows[0];
+      const valid = await bcrypt.compare(password, student?.password_hash || studentDummyHash);
+      if (!student || !valid) return res.status(401).json({ error: 'Invalid email or password.' });
+      req.session.regenerate(error => {
+        if (error) return next(error);
+        req.session.studentId = student.id;
+        req.session.save(error => error ? next(error) : res.json({ student: { id: student.id, name: student.name, email: student.email } }));
+      });
+    } catch (error) { next(error); }
+  });
+  app.get('/api/student/me', requireStudent, async (req, res) => {
+    const student = (await db.query('SELECT id, name, email FROM students WHERE id = $1', [req.session.studentId])).rows[0];
+    if (!student) return res.status(401).json({ error: 'Please log in.' });
+    res.json({ student });
+  });
+  app.put('/api/student/profile', requireStudent, async (req, res, next) => {
+    try {
+      const { name, password } = req.body || {};
+      if (name === undefined && password === undefined) return res.status(400).json({ error: 'Enter a new name or password.' });
+      if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.trim().length > 100)) return res.status(400).json({ error: 'Name must be between 1 and 100 characters.' });
+      if (password !== undefined && password !== '' && (typeof password !== 'string' || password.length < 8 || password.length > 256)) return res.status(400).json({ error: 'New password must be between 8 and 256 characters.' });
+      const passwordHash = typeof password === 'string' && password.length ? await bcrypt.hash(password, 12) : null;
+      const result = await db.query(`UPDATE students SET
+        name = COALESCE($1, name),
+        password_hash = COALESCE($2, password_hash)
+        WHERE id = $3 RETURNING id, name, email`, [name === undefined ? null : name.trim(), passwordHash, req.session.studentId]);
+      if (!result.rowCount) return res.status(401).json({ error: 'Please log in.' });
+      res.json({ student: result.rows[0], message: 'Your profile has been updated.' });
+    } catch (error) { next(error); }
+  });
+  app.get('/api/student/feedback', requireStudent, async (req, res) => {
+    const result = await db.query('SELECT topic, text, sentiment, submitted_at FROM feedback WHERE student_id = $1 ORDER BY submitted_at DESC', [req.session.studentId]);
+    res.json(result.rows);
+  });
+  app.post('/api/student/logout', requireStudent, (req, res, next) => req.session.destroy(error => {
+    if (error) return next(error);
+    res.clearCookie('feedback.sid', { path: '/' }); res.json({ success: true });
+  }));
   app.post('/api/topics', requireAdmin, async (req, res) => {
     try { res.status(201).json(await addTopic(db, req.body?.name)); }
     catch (error) { if (!error.status) throw error; res.status(error.status).json({ error: error.message }); }
@@ -325,7 +384,7 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   app.post('/api/feedback', rateLimit({ windowMs: 60000, limit: 20, legacyHeaders: false, message: { error: 'Too many submissions. Please try again in a minute.' } }), async (req, res) => {
     const { topic, text } = req.body || {};
     if (!(await listTopics(db)).some(item => item.name === topic) || typeof text !== 'string' || !text.trim() || text.trim().length > 5000) return res.status(400).json({ error: 'Choose a valid topic and enter feedback between 1 and 5,000 characters.' });
-    const result = await saveFeedback(db, { topic, text }, analyze, feedback => {
+    const result = await saveFeedback(db, { topic, text, studentId: req.session.studentId || null }, analyze, feedback => {
       io.emit('feedback:created', feedback);
       io.emit('new_feedback_received', { ...feedback, timestamp: new Date().toISOString() });
     });
@@ -385,6 +444,7 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
     if (!req.session.adminId) return res.redirect('/login.html');
     res.sendFile(path.join(__dirname, 'private/dashboard.html'));
   });
+  app.get('/profile', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'public/profile.html')); });
   app.use('/vendor/bootstrap', express.static(path.join(__dirname, 'node_modules/bootstrap/dist/css')));
   app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
   app.use(express.static(path.join(__dirname, 'public')));
