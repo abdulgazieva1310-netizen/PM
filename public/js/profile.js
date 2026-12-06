@@ -4,6 +4,25 @@ const form = document.querySelector('#student-form');
 const message = document.querySelector('#message');
 const nameField = document.querySelector('#name-field');
 let registering = false;
+let activeStudent = null;
+let historyItems = [];
+let historyLoaded = false;
+
+function profileText(key, options) {
+  return window.i18next?.isInitialized ? window.i18next.t(key, options) : key;
+}
+function profileLocale() {
+  const language = window.i18next?.resolvedLanguage || document.documentElement.lang || 'en';
+  return language === 'kk' ? 'kk-KZ' : language === 'ru' ? 'ru-RU' : 'en-US';
+}
+function formatProfileDate(value) { return new Intl.DateTimeFormat(profileLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)); }
+function formatProfileNumber(value) { return new Intl.NumberFormat(profileLocale()).format(value); }
+function updateProfileDynamicText() {
+  if (activeStudent) document.querySelector('#welcome').textContent = profileText('studentProfile.hello', { name: activeStudent.name.trim() });
+  document.querySelector('#submit-button').textContent = profileText(registering ? 'studentProfile.createAccount' : 'studentProfile.login');
+  if (historyLoaded) renderHistory();
+}
+window.addEventListener('app:languageChanged', updateProfileDynamicText);
 
 function showMessage(text, error = false) {
   message.hidden = false;
@@ -15,7 +34,7 @@ function setMode(register) {
   nameField.hidden = !register;
   form.elements.namedItem('name').required = register;
   form.password.autocomplete = register ? 'new-password' : 'current-password';
-  document.querySelector('#submit-button').textContent = register ? 'Create account' : 'Log in';
+  document.querySelector('#submit-button').textContent = profileText(register ? 'studentProfile.createAccount' : 'studentProfile.login');
   document.querySelector('#show-login').setAttribute('aria-selected', String(!register));
   document.querySelector('#show-register').setAttribute('aria-selected', String(register));
   message.hidden = true;
@@ -26,11 +45,36 @@ async function api(url, options = {}) {
   if (!response.ok) throw new Error(data.error || 'Something went wrong.');
   return data;
 }
+function renderHistory() {
+  const status = document.querySelector('#history-message');
+  const list = document.querySelector('#history-list');
+  list.replaceChildren();
+  if (!historyItems.length) { status.textContent = profileText('studentProfile.noFeedback'); return; }
+  status.textContent = profileText('studentProfile.submissionCount', { count: formatProfileNumber(historyItems.length) });
+  const sentimentKeys = { Positive: 'dashboard.positive', Negative: 'dashboard.negative', Neutral: 'dashboard.neutral' };
+  for (const item of historyItems) {
+    const card = document.createElement('article');
+    card.className = 'card feedback-history-card';
+    const heading = document.createElement('div');
+    heading.className = 'd-flex justify-content-between gap-3 flex-wrap mb-2';
+    const topic = document.createElement('h2'); topic.className = 'h5 mb-0'; topic.textContent = window.translateTopicName(item.topic);
+    const date = document.createElement('time'); date.className = 'small text-secondary'; date.dateTime = item.submitted_at; date.textContent = formatProfileDate(item.submitted_at);
+    const text = document.createElement('p'); text.className = 'mb-2'; text.style.whiteSpace = 'pre-wrap'; text.textContent = item.text;
+    const sentiment = document.createElement('span');
+    const tone = { Positive: 'positive', Negative: 'negative', Neutral: 'neutral' }[item.sentiment];
+    sentiment.className = `sentiment-badge ${tone ? `sentiment-${tone}` : 'sentiment-pending'}`;
+    sentiment.textContent = sentimentKeys[item.sentiment] ? profileText(sentimentKeys[item.sentiment]) : profileText('studentProfile.analysisPending');
+    sentiment.setAttribute('aria-label', profileText('studentProfile.sentimentAria', { sentiment: sentiment.textContent }));
+    heading.append(topic, date); card.append(heading, text, sentiment); list.append(card);
+  }
+}
+
 async function loadHistory(student) {
+  activeStudent = student;
   authPanel.hidden = true;
   historyPanel.hidden = false;
   const name = student.name.trim();
-  document.querySelector('#welcome').textContent = `Hello, ${name}`;
+  document.querySelector('#welcome').textContent = profileText('studentProfile.hello', { name });
   document.querySelector('#new-name').value = name;
   const words = name.split(/\s+/u).filter(Boolean);
   const initials = words.length > 1
@@ -38,27 +82,11 @@ async function loadHistory(student) {
     : Array.from(words[0] || '?').slice(0, 2).join('');
   document.querySelector('#profile-avatar').textContent = initials.toLocaleUpperCase();
   const status = document.querySelector('#history-message');
-  const list = document.querySelector('#history-list');
+  status.textContent = profileText('studentProfile.loadingFeedback');
   try {
-    const items = await api('/api/student/feedback');
-    list.replaceChildren();
-    if (!items.length) { status.textContent = 'You have not submitted any feedback yet.'; return; }
-    status.textContent = `${items.length} submission${items.length === 1 ? '' : 's'}`;
-    for (const item of items) {
-      const card = document.createElement('article');
-      card.className = 'card feedback-history-card';
-      const heading = document.createElement('div');
-      heading.className = 'd-flex justify-content-between gap-3 flex-wrap mb-2';
-      const topic = document.createElement('h2'); topic.className = 'h5 mb-0'; topic.textContent = item.topic;
-      const date = document.createElement('time'); date.className = 'small text-secondary'; date.dateTime = item.submitted_at; date.textContent = new Date(item.submitted_at).toLocaleString();
-      const text = document.createElement('p'); text.className = 'mb-2'; text.style.whiteSpace = 'pre-wrap'; text.textContent = item.text;
-      const sentiment = document.createElement('span');
-      const tone = { Positive: 'positive', Negative: 'negative', Neutral: 'neutral' }[item.sentiment];
-      sentiment.className = `sentiment-badge ${tone ? `sentiment-${tone}` : 'sentiment-pending'}`;
-      sentiment.textContent = item.sentiment || 'Analysis pending';
-      sentiment.setAttribute('aria-label', `Sentiment: ${sentiment.textContent}`);
-      heading.append(topic, date); card.append(heading, text, sentiment); list.append(card);
-    }
+    historyItems = await api('/api/student/feedback');
+    historyLoaded = true;
+    renderHistory();
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -78,7 +106,7 @@ editForm.addEventListener('submit', async event => {
   const name = editForm.elements.namedItem('name').value.trim();
   const password = editForm.elements.namedItem('password').value;
   const payload = {};
-  if (name && name !== document.querySelector('#welcome').textContent.replace(/^Hello,\s*/u, '')) payload.name = name;
+  if (name && name !== activeStudent?.name.trim()) payload.name = name;
   if (password) payload.password = password;
   const status = document.querySelector('#profile-message');
   if (!Object.keys(payload).length) {
@@ -90,7 +118,7 @@ editForm.addEventListener('submit', async event => {
     await loadHistory(result.student);
     editForm.elements.namedItem('password').value = '';
     editForm.hidden = true; editButton.setAttribute('aria-expanded', 'false');
-    status.hidden = false; status.className = 'profile-message is-success'; status.textContent = result.message;
+    status.hidden = false; status.className = 'profile-message is-success'; status.textContent = profileText('studentProfile.profileUpdated');
   } catch (error) {
     status.hidden = false; status.className = 'profile-message is-error'; status.textContent = error.message;
   } finally { saveButton.disabled = false; }

@@ -2,40 +2,40 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>My Profile | Campus Voice</title>
+  <title data-i18n="studentProfile.title">My Profile | Campus Voice</title>
   <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css"><link rel="stylesheet" href="/css/styles.css"><link rel="stylesheet" href="/css/profile.css">
-  <script src="/js/profile.js" defer></script>
+  <script src="/vendor/i18next/i18next.min.js" defer></script><script src="/vendor/i18next-browser-languagedetector/i18nextBrowserLanguageDetector.min.js" defer></script><script src="/js/i18n.js" defer></script><script src="/js/profile.js" defer></script>
 </head>
 <body>
-  <header class="site-header"><div class="container d-flex justify-content-between align-items-center"><a class="brand" href="/"><span class="brand-mark">CV</span> Campus Voice</a><a class="nav-link" href="/">← Submit feedback</a></div></header>
+  <header class="site-header"><div class="container d-flex justify-content-between align-items-center"><a class="brand" href="/"><span class="brand-mark">CV</span> Campus Voice</a><a class="nav-link" href="/" data-i18n="common.submitFeedback">← Submit feedback</a><label class="visually-hidden" for="language-select" data-i18n="common.language">Language</label><span class="language-control"><svg class="language-globe" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg><select id="language-select" class="language-select" aria-label="Language" data-i18n-aria-label="common.language"><option value="en">EN</option><option value="kk">KZ</option><option value="ru">RU</option></select></span></div></header>
   <main class="container profile-page">
     <section id="auth-panel" class="card form-card profile-card profile-auth-card">
-      <div class="eyebrow">STUDENT PROFILE</div><h1 class="h2">Your feedback history.</h1><p class="text-secondary mb-4">Create an account or sign in to see feedback you have submitted.</p>
-      <div class="d-flex gap-2 mb-4" role="tablist"><button class="btn btn-outline-secondary" type="button" id="show-login" aria-selected="true">Log in</button><button class="btn btn-outline-secondary" type="button" id="show-register" aria-selected="false">Create account</button></div>
+      <div class="eyebrow" data-i18n="studentProfile.authEyebrow">STUDENT PROFILE</div><h1 class="h2" data-i18n="studentProfile.historyTitle">Your feedback history.</h1><p class="text-secondary mb-4" data-i18n="studentProfile.authDescription">Create an account or sign in to see feedback you have submitted.</p>
+      <div class="d-flex gap-2 mb-4" role="tablist"><button class="btn btn-outline-secondary" type="button" id="show-login" aria-selected="true" data-i18n="studentProfile.loginTab">Log in</button><button class="btn btn-outline-secondary" type="button" id="show-register" aria-selected="false" data-i18n="studentProfile.registerTab">Create account</button></div>
       <div id="message" role="status" aria-live="polite" hidden></div>
       <form id="student-form">
-        <div id="name-field" hidden><label class="form-label" for="name">Name</label><input class="form-control mb-4" id="name" name="name" autocomplete="name" maxlength="100"></div>
-        <label class="form-label" for="email">Email</label><input class="form-control mb-4" id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
-        <label class="form-label" for="password">Password</label><input class="form-control mb-4" id="password" name="password" type="password" autocomplete="current-password" minlength="8" maxlength="256" required>
-        <button class="btn btn-primary w-100" id="submit-button" type="submit">Log in</button>
+        <div id="name-field" hidden><label class="form-label" for="name" data-i18n="studentProfile.name">Name</label><input class="form-control mb-4" id="name" name="name" autocomplete="name" maxlength="100"></div>
+        <label class="form-label" for="email" data-i18n="studentProfile.email">Email</label><input class="form-control mb-4" id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+        <label class="form-label" for="password" data-i18n="studentProfile.password">Password</label><input class="form-control mb-4" id="password" name="password" type="password" autocomplete="current-password" minlength="8" maxlength="256" required>
+        <button class="btn btn-primary w-100" id="submit-button" type="submit" data-i18n="studentProfile.login">Log in</button>
       </form>
     </section>
     <section id="history-panel" class="card form-card profile-card" hidden>
       <div class="profile-heading">
-        <div class="profile-identity"><div class="profile-avatar" id="profile-avatar" aria-hidden="true">•</div><div><div class="eyebrow">MY PROFILE</div><h1 class="h2" id="welcome">My feedback</h1><p class="text-secondary mb-0">Your submitted feedback, newest first.</p></div></div>
-        <div class="profile-actions"><button class="btn btn-outline-primary" id="edit-profile" type="button" aria-expanded="false" aria-controls="edit-profile-form">Edit Profile</button><button class="btn btn-outline-secondary" id="logout" type="button">Log out</button></div>
+        <div class="profile-identity"><div class="profile-avatar" id="profile-avatar" aria-hidden="true">•</div><div><div class="eyebrow" data-i18n="studentProfile.myProfile">MY PROFILE</div><h1 class="h2" id="welcome">My feedback</h1><p class="text-secondary mb-0" data-i18n="studentProfile.historyDescription">Your submitted feedback, newest first.</p></div></div>
+        <div class="profile-actions"><button class="btn btn-outline-primary" id="edit-profile" type="button" aria-expanded="false" aria-controls="edit-profile-form" data-i18n="studentProfile.editProfile">Edit Profile</button><button class="btn btn-outline-secondary" id="logout" type="button" data-i18n="studentProfile.logout">Log out</button></div>
       </div>
       <form id="edit-profile-form" class="edit-profile-form" hidden>
-        <h2 class="h5">Edit your profile</h2>
-        <label class="form-label" for="new-name">New Name</label><input class="form-control mb-3" id="new-name" name="name" maxlength="100" autocomplete="name">
-        <label class="form-label" for="new-password">New Password</label><input class="form-control mb-2" id="new-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" aria-describedby="password-help">
-        <div id="password-help" class="small text-secondary mb-3">Leave a field empty to keep its current value. Passwords must be at least 8 characters.</div>
-        <div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary" id="save-profile" type="submit">Save Changes</button><button class="btn btn-outline-secondary" id="cancel-profile-edit" type="button">Cancel</button></div>
+        <h2 class="h5" data-i18n="studentProfile.editYourProfile">Edit your profile</h2>
+        <label class="form-label" for="new-name" data-i18n="studentProfile.newName">New Name</label><input class="form-control mb-3" id="new-name" name="name" maxlength="100" autocomplete="name">
+        <label class="form-label" for="new-password" data-i18n="studentProfile.newPassword">New Password</label><input class="form-control mb-2" id="new-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" aria-describedby="password-help">
+        <div id="password-help" class="small text-secondary mb-3" data-i18n="studentProfile.leaveBlank">Leave a field empty to keep its current value. Passwords must be at least 8 characters.</div>
+        <div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary" id="save-profile" type="submit" data-i18n="studentProfile.saveChanges">Save Changes</button><button class="btn btn-outline-secondary" id="cancel-profile-edit" type="button" data-i18n="studentProfile.cancel">Cancel</button></div>
       </form>
       <div id="profile-message" class="profile-message" role="status" aria-live="polite" hidden></div>
-      <p id="history-message" class="text-secondary" role="status" aria-live="polite">Loading your feedback…</p>
+      <p id="history-message" class="text-secondary" role="status" aria-live="polite" data-i18n="studentProfile.loadingFeedback">Loading your feedback…</p>
       <div id="history-list" class="d-grid gap-3"></div>
-      <a class="btn btn-primary mt-4" href="/">Submit more feedback</a>
+      <a class="btn btn-primary mt-4" href="/" data-i18n="studentProfile.submitMore">Submit more feedback</a>
     </section>
   </main>
 </body>

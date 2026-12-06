@@ -37,6 +37,11 @@ function isValidDateParam(value) {
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
+function getUiLanguage(req) {
+  const header = String(req.get('accept-language') || 'en').toLowerCase();
+  const first = header.split(',')[0].split(';')[0].trim().split(/[-_]/)[0];
+  return first === 'kk' || first === 'kz' ? 'kk' : first === 'ru' ? 'ru' : 'en';
+}
 async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedDb, analyze = createAnalyzer(), analyzeKeyIssues = createKeyIssueAnalyzer(), analyzeOverview = createOverviewAnalyzer() } = {}) {
   const production = process.env.NODE_ENV === 'production';
   if (production && !process.env.SESSION_SECRET) throw new Error('SESSION_SECRET is required in production');
@@ -216,6 +221,22 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
       res.json(result.rows);
     } catch (error) { next(error); }
   });
+  app.get('/api/admin/preferences', requireAdmin, async (req, res, next) => {
+    try {
+      const result = await db.query('SELECT notification_preference FROM admins WHERE id = $1', [req.session.adminId]);
+      if (!result.rowCount) return res.status(401).json({ error: 'Please log in.' });
+      res.json({ notification_preference: result.rows[0].notification_preference });
+    } catch (error) { next(error); }
+  });
+  app.put('/api/admin/preferences', requireAdmin, async (req, res, next) => {
+    try {
+      const preference = req.body?.notification_preference;
+      if (!['email', 'in_app', 'both'].includes(preference)) return res.status(400).json({ error: 'Choose email, in_app, or both.' });
+      const result = await db.query('UPDATE admins SET notification_preference = $1 WHERE id = $2 RETURNING notification_preference', [preference, req.session.adminId]);
+      if (!result.rowCount) return res.status(401).json({ error: 'Please log in.' });
+      res.json(result.rows[0]);
+    } catch (error) { next(error); }
+  });
   app.post('/api/admin/notifications/:id/read', requireAdmin, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
@@ -227,6 +248,7 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   });
   app.get('/api/admin/alerts', requireAdmin, async (req, res, next) => {
     try {
+      const language = getUiLanguage(req);
       const result = await db.query(`WITH bounds AS (
           SELECT (NOW() AT TIME ZONE 'UTC')::date AS today
         ), period_counts AS (
@@ -255,6 +277,9 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
           ) ORDER BY topic_daily.date DESC, topic_daily.topic) FROM topic_daily), '[]'::json) AS topic_alerts
         FROM period_counts`, []);
       const row = result.rows[0];
+      const number = value => new Intl.NumberFormat(language === 'kk' ? 'kk-KZ' : language === 'ru' ? 'ru-RU' : 'en-US').format(value);
+      const date = value => new Intl.DateTimeFormat(language === 'kk' ? 'kk-KZ' : language === 'ru' ? 'ru-RU' : 'en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
+      const alertDay = new Date().toISOString().slice(0, 10);
       const recentNegative = row.recent_negative;
       const previousNegative = row.previous_negative;
       const recentDailyRate = recentNegative / 3;
@@ -262,25 +287,60 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
       const alerts = [];
       if (recentNegative > 0 && (previousDailyRate === 0 || recentDailyRate >= previousDailyRate * 1.2)) {
         const increase = previousDailyRate === 0 ? null : Math.round((recentDailyRate / previousDailyRate - 1) * 100);
-        alerts.push({
+        const messages = {
+          en: increase == null
+            ? `Warning: Negative feedback has appeared in the last 3 days after none in the previous 7 days (${number(recentNegative)} recent submissions).`
+            : `Warning: Negative feedback is increasing rapidly, up ${number(increase)}% by daily average over the previous 7 days.`,
+          kk: increase == null
+            ? `Ескерту: алдыңғы 7 күнде теріс пікір болмаған, соңғы 3 күнде ${number(recentNegative)} теріс пікір түсті.`
+            : `Ескерту: соңғы 3 күндегі теріс пікірлердің орташа саны алдыңғы 7 күнмен салыстырғанда ${number(increase)}%-ға өсті.`,
+          ru: increase == null
+            ? `Предупреждение: за последние 3 дня поступило ${number(recentNegative)} отрицательных отзывов, хотя за предыдущие 7 дней их не было.`
+            : `Предупреждение: среднее число отрицательных отзывов за последние 3 дня выросло на ${number(increase)}% по сравнению с предыдущими 7 днями.`
+        };
+        const alert = {
           type: 'negative-trend',
-          message: increase == null
+          message: messages[language]
+        };
+        Object.defineProperties(alert, {
+          alertKey: { value: `negative-trend:${alertDay}` },
+          legacyMessage: { value: increase == null
             ? `Warning: Negative feedback has appeared in the last 3 days after none in the previous 7 days (${recentNegative} recent submissions).`
-            : `Warning: Negative feedback is increasing rapidly, up ${increase}% by daily average over the previous 7 days.`
+            : `Warning: Negative feedback is increasing rapidly, up ${increase}% by daily average over the previous 7 days.` }
         });
+        alerts.push(alert);
       }
       for (const item of row.topic_alerts) {
-        alerts.push({
+        const messages = {
+          en: `Warning: ${number(item.count)} negative feedback submissions about '${item.topic}' were received on ${date(item.date)}.`,
+          kk: `Ескерту: ${date(item.date)} күні '${item.topic}' тақырыбы бойынша ${number(item.count)} теріс пікір түсті.`,
+          ru: `Предупреждение: ${date(item.date)} поступило ${number(item.count)} отрицательных отзывов по теме «${item.topic}».`
+        };
+        const alert = {
           type: 'topic-negative-spike',
           topic: item.topic,
           date: item.date,
           count: item.count,
-          message: `Warning: ${item.count} negative feedback submissions about '${item.topic}' were received on ${item.date}.`
+          message: messages[language]
+        };
+        Object.defineProperties(alert, {
+          alertKey: { value: `topic-negative-spike:${item.date}:${item.topic}` },
+          legacyMessage: { value: `Warning: ${item.count} negative feedback submissions about '${item.topic}' were received on ${item.date}.` }
         });
+        alerts.push(alert);
       }
       for (const alert of alerts) {
-        const saved = await db.query('INSERT INTO notifications (message, type) VALUES ($1, $2) ON CONFLICT (type, message) DO NOTHING RETURNING id', [alert.message, alert.type]);
-        if (saved.rowCount) {
+        const adminResult = await db.query('SELECT notification_preference FROM admins WHERE id = $1', [req.session.adminId]);
+        const preference = adminResult.rows[0]?.notification_preference || 'both';
+        const previous = await db.query('SELECT id FROM notifications WHERE alert_key = $1 OR (type = $2 AND message = $3) LIMIT 1', [alert.alertKey, alert.type, alert.legacyMessage]);
+        let isNew = false;
+        if (previous.rowCount) {
+          await db.query('UPDATE notifications SET alert_key = COALESCE(alert_key, $1), message = $2, is_read = is_read OR $3 WHERE id = $4', [alert.alertKey, alert.message, preference === 'email', previous.rows[0].id]);
+        } else {
+          const saved = await db.query('INSERT INTO notifications (message, type, is_read, alert_key) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id', [alert.message, alert.type, preference === 'email', alert.alertKey]);
+          isNew = saved.rowCount > 0;
+        }
+        if (isNew && preference !== 'in_app') {
           try { await sendAlertEmail(alert); }
           catch (error) { console.error('Could not send administrator alert email:', error); }
         }
@@ -296,7 +356,7 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
       const feedbacks = result.rows.map((item, index) => ({ id: index + 1, text: item.text.slice(0, 1000) }));
       let issues = [];
       if (feedbacks.length) {
-        try { issues = await analyzeKeyIssues(feedbacks); }
+        try { issues = await analyzeKeyIssues(feedbacks, getUiLanguage(req)); }
         catch (error) { return res.status(503).json({ error: describeAnalysisError(error) }); }
       }
       res.json({ period: { start: start.toISOString(), end: end.toISOString() }, feedbackCount: feedbacks.length, issues });
@@ -306,9 +366,10 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
     try {
       const result = await db.query("SELECT sentiment, topic, COALESCE(summary, text) AS summary FROM feedback WHERE sentiment IN ('Positive', 'Negative', 'Neutral') ORDER BY submitted_at DESC LIMIT 100");
       const feedback = result.rows.map(item => ({ sentiment: item.sentiment, topic: item.topic, summary: item.summary.slice(0, 300) }));
-      if (!feedback.length) return res.json({ summary: 'No analyzed feedback is available yet.', feedbackCount: 0 });
+      const language = getUiLanguage(req);
+      if (!feedback.length) return res.json({ summary: ({ en: 'No analyzed feedback is available yet.', kk: 'Әзірге талданған пікірлер жоқ.', ru: 'Пока нет проанализированных отзывов.' })[language], feedbackCount: 0 });
       let summary;
-      try { summary = await analyzeOverview(feedback); }
+      try { summary = await analyzeOverview(feedback, language); }
       catch (error) { return res.status(503).json({ error: describeAnalysisError(error) }); }
       res.json({ summary, feedbackCount: feedback.length });
     } catch (error) { next(error); }
@@ -446,6 +507,8 @@ async function createApp({ databaseUrl = process.env.DATABASE_URL, db: suppliedD
   });
   app.get('/profile', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'public/profile.html')); });
   app.use('/vendor/bootstrap', express.static(path.join(__dirname, 'node_modules/bootstrap/dist/css')));
+  app.use('/vendor/i18next', express.static(path.join(__dirname, 'node_modules/i18next/dist/umd')));
+  app.use('/vendor/i18next-browser-languagedetector', express.static(path.join(__dirname, 'node_modules/i18next-browser-languagedetector/dist/umd')));
   app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
   app.use(express.static(path.join(__dirname, 'public')));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint not found.' }));

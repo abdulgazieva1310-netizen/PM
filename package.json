@@ -25,6 +25,8 @@
     "express-rate-limit": "^8.0.0",
     "express-session": "^1.18.2",
     "helmet": "^8.1.0",
+    "i18next": "^27.2.11",
+    "i18next-browser-languagedetector": "^8.3.1",
     "nodemailer": "^7.0.13",
     "pdfkit": "^0.20.2",
     "pg": "^8.23.1",

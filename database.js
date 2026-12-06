@@ -12,6 +12,7 @@ async function initializeDatabase(pool, { seedAdmin = true } = {}) {
     await client.query('BEGIN');
     await client.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     await client.query(`
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS notification_preference TEXT NOT NULL DEFAULT 'both' CHECK (notification_preference IN ('email', 'in_app', 'both'));
       ALTER TABLE feedback ADD COLUMN IF NOT EXISTS sentiment TEXT CHECK (sentiment IN ('Positive', 'Negative', 'Neutral'));
       ALTER TABLE feedback ADD COLUMN IF NOT EXISTS language TEXT CHECK (language IN ('Kazakh', 'Russian', 'English', 'Other', 'Unknown'));
       ALTER TABLE feedback ADD COLUMN IF NOT EXISTS intensity INTEGER CHECK (intensity BETWEEN 1 AND 10);
@@ -24,8 +25,11 @@ async function initializeDatabase(pool, { seedAdmin = true } = {}) {
         type TEXT NOT NULL DEFAULT 'warning',
         is_read BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        alert_key TEXT,
         UNIQUE (type, message)
       );
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS alert_key TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS notifications_alert_key_unique ON notifications (alert_key) WHERE alert_key IS NOT NULL;
       CREATE INDEX IF NOT EXISTS notifications_created_at_idx ON notifications (created_at DESC);
     `);
 

@@ -1,7 +1,8 @@
 CREATE TABLE IF NOT EXISTS admins (
   id SERIAL PRIMARY KEY,
   username TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL
+  password_hash TEXT NOT NULL,
+  notification_preference TEXT NOT NULL DEFAULT 'both' CHECK (notification_preference IN ('email', 'in_app', 'both'))
 );
 
 CREATE TABLE IF NOT EXISTS students (
@@ -51,6 +52,9 @@ CREATE TABLE IF NOT EXISTS notifications (
   type TEXT NOT NULL DEFAULT 'warning',
   is_read BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  alert_key TEXT,
   UNIQUE (type, message)
 );
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS alert_key TEXT;
 CREATE INDEX IF NOT EXISTS notifications_created_at_idx ON notifications (created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS notifications_alert_key_unique ON notifications (alert_key) WHERE alert_key IS NOT NULL;
