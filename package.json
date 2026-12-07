@@ -10,6 +10,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
+    "test:e2e": "playwright test",
     "check:ai": "node analysis.js",
     "migrate:sqlite": "node scripts/migrate-sqlite-to-postgres.js"
   },
@@ -34,6 +35,7 @@
     "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "supertest": "^7.1.4"
   }
 }

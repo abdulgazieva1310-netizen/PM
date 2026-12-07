@@ -10,7 +10,7 @@ function completion(content, extra = {}) {
 }
 test('Gemini request schema and valid analysis for all supported languages', async () => {
   for (const language of ['Kazakh', 'Russian', 'English']) {
-    const expected = { sentiment: 'Negative', language, intensity: 6, ai_detected_topic: 'Library' };
+    const expected = { sentiment: 'Negative', language, intensity: 6, ai_detected_topic: 'Library', summary: 'so cold' };
     const client = { getGenerativeModel: (config, options) => {
       assert.equal(config.model, 'gemini-3.5-flash-lite');
       assert.equal(config.generationConfig.responseMimeType, 'application/json');
